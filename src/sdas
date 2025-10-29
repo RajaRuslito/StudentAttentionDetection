@@ -1,0 +1,106 @@
+# Project Structure Proposal
+# daisee_engagement/
+# ├── data/
+# │   ├── DAiSEE/
+# │   │   ├── DataSet/
+# │   │   │   ├── Train/
+# │   │   │   ├── Validation/
+# │   │   │   └── Test/
+# │   │   └── Labels/ (AllLabels.csv, TrainLabels.csv, etc)
+# │   └── processed/        # extracted frames per video (nanti)
+# ├── src/
+# │   ├── dataset.py         # data loader sesuai struktur di atas
+# │   ├── model.py           # MobileNetV2 + BiLSTM
+# │   ├── train.py           # training logic
+# │   └── inference.py       # realtime (nanti)
+# ├── outputs/
+# │   ├── checkpoints/
+# │   └── logs/
+# ├── requirements.txt
+# └── README.md
+
+# Next: I will start filling dataset.py and model.py. Let me know if structure okay.
+
+# src/dataset.py
+import os, glob, cv2
+import torch
+from torch.utils.data import Dataset
+import pandas as pd
+from torchvision import transforms
+
+class DaiseeDataset(Dataset):
+    def __init__(self, split="Train", root="data/processed", label_csv="data/DAiSEE/Labels/TrainLabels.csv", seq_len=32):
+        self.seq_len = seq_len
+        self.root = os.path.join(root, split)
+        df = pd.read_csv(label_csv)
+        self.samples = []
+        for _, row in df.iterrows():
+            vid = row['VideoFileName'].replace('.mp4','')
+            label = row['Engagement']
+            frames = sorted(glob.glob(os.path.join(self.root, vid, "*.jpg")))
+            if len(frames) >= seq_len:
+                self.samples.append((frames, label))
+        self.transform = transforms.Compose([
+            transforms.ToTensor(),
+            transforms.Resize((224,224)),
+        ])
+
+    def __len__(self): return len(self.samples)
+
+    def __getitem__(self, idx):
+        frames, label = self.samples[idx]
+        frames = frames[:self.seq_len]
+        imgs = []
+        for f in frames:
+            img = cv2.imread(f)
+            img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            imgs.append(self.transform(img))
+        return torch.stack(imgs), torch.tensor(label, dtype=torch.long)
+
+# src/model.py
+import torch.nn as nn
+from torchvision.models import mobilenet_v2
+
+class EngagementModel(nn.Module):
+    def __init__(self, num_classes=4, hidden_size=256):
+        super().__init__()
+        backbone = mobilenet_v2(weights='IMAGENET1K_V1')
+        self.feature_extractor = backbone.features
+        self.pool = nn.AdaptiveAvgPool2d((1,1))
+        self.lstm = nn.LSTM(input_size=1280, hidden_size=hidden_size, num_layers=2,
+                            batch_first=True, bidirectional=True)
+        self.fc = nn.Linear(hidden_size*2, num_classes)
+
+    def forward(self, x):
+        B, T, C, H, W = x.shape
+        x = x.view(B*T, C, H, W)
+        feats = self.pool(self.feature_extractor(x)).view(B, T, -1)
+        out, _ = self.lstm(feats)
+        return self.fc(out[:, -1])
+
+# src/train.py
+
+
+# src/extract_frames.py
+def extract_frames(input_root="data/DAiSEE/DataSet", output_root="data/processed", fps=5):
+    import os, cv2
+    splits = ["Train","Validation","Test"]
+    for split in splits:
+        split_dir = os.path.join(input_root, split)
+        for vid in os.listdir(split_dir):
+            if not vid.lower().endswith((".mp4",".avi",".mov")): continue
+            vid_path = os.path.join(split_dir, vid)
+            cap = cv2.VideoCapture(vid_path)
+            os.makedirs(os.path.join(output_root, split, vid.replace('.mp4','')), exist_ok=True)
+            frame_idx = 0
+            fps_orig = cap.get(cv2.CAP_PROP_FPS) or 30
+            interval = max(int(fps_orig//fps),1)
+            while True:
+                ret, frame = cap.read()
+                if not ret: break
+                if frame_idx % interval == 0:
+                    out_path = os.path.join(output_root, split, vid.replace('.mp4',''), f"frame_{frame_idx:05d}.jpg")
+                    cv2.imwrite(out_path, frame)
+                frame_idx += 1
+            cap.release()
+    print("Extraction done.")

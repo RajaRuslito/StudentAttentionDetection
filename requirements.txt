@@ -1,0 +1,6 @@
+pandas
+tqdm
+pillow
+sympy
+numpy
+matplotlib
